@@ -5,12 +5,11 @@ hbcurl.hbc
 
 -o${hb_name}
 
--w3 -es2
+-w1
 
 -D__BIN__
 
 ${hb_name}.hbx
 
 tlgrm_class.prg
-tpublic.prg
-
+tpublic_.prg
