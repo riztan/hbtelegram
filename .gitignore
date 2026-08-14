@@ -1,0 +1,11 @@
+# Artefactos de compilación
+*.a
+*.o
+.hbmk/
+test/bot
+
+# Editor
+*.swp
+
+# Credenciales (nunca subir el token real)
+test/bot_token.ch

@@ -1,0 +1,7 @@
+/**
+ *   TOKEN OF TELEGRAM BOT
+ *   Copia este archivo como bot_token.ch y coloca tu token real.
+ */
+
+#define BOT_TOKEN "YOUR_BOT_TOKEN"
+#define BOT_NAME  "YOUR_BOT_NAME"

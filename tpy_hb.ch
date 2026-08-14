@@ -16,10 +16,7 @@
 */
 
 #include "utc.ch"
-//#include "xhb.ch"
-//#include "hbcompat.ch"
 #include "common.ch"
-//#include "hbxml.ch"
 
 #ifdef __UTC__
   #xtranslate date() => DateUTC()
