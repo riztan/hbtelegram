@@ -115,13 +115,14 @@ CLASS tlgrmBot
 
    DATA oUpdates
    DATA hCommands       INIT hb_Hash()
+   DATA hAliases        INIT hb_Hash()
 
    DATA hOpenQuestion   INIT hb_Hash()
    DATA hMediaGroup     INIT hb_Hash()
 
    DATA lRunning        INIT .f.
 
-   visible:
+   exported:
    METHOD NEW( cToken, cName, nLimit, cError ) 
    METHOD setToken( cToken, cError )  
    METHOD setLang( cLang )            INLINE ::cLang := cLang
@@ -137,20 +138,31 @@ CLASS tlgrmBot
                                                        ::hMediaGroup[cFromId], "")
    METHOD addMediaGroup( cFromId, cId )    INLINE hb_hSet( ::hMediaGroup, cFromId, cId )
 
-   METHOD getOpenQuestion( cFromId )  INLINE iif( hb_hHasKey(::hOpenQuestion,cFromId), ::hOpenQuestion[cFromId], nil )
+   METHOD getOpenQuestion( cFromId )  INLINE iif( hb_hHasKey(::hOpenQuestion,cFromId), ::hOpenQuestion[cFromId]['id'], nil )
+   METHOD getOpenQuestionTime( cFromId )  INLINE iif( hb_hHasKey(::hOpenQuestion,cFromId), ;
+                                                     {'id' => ::hOpenQuestion[cFromId]['id'],;
+                                                      'dt' => ::hOpenQuestion[cFromId]['dt'],;
+                                                      'dtnow' => hb_DateTime()               ;
+                                                     }, nil )
+   METHOD getOpenQuestionAll( cFromId )  INLINE iif( hb_hHasKey(::hOpenQuestion,cFromId), ::hOpenQuestion[cFromId], nil )
    METHOD clearQuestion( cFromId )    INLINE iif( hb_hHasKey(::hOpenQuestion,cFromId),;
                                                   (hb_hDel( ::hOpenQuestion, cFromId ), .t.),;
                                                    .f. )
    METHOD OpenQuestion( cFromId )     INLINE iif( hb_hHasKey(::hOpenQuestion,cFromId),; 
-                                                  ::hOpenQuestion[cFromId], "")
+                                                  ::hOpenQuestion[cFromId]['id'], {=>})
 
    METHOD Questions()                 INLINE Empty( ::hOpenQuestion )
+   //:METHOD getQuestions()              INLINE ::hOpenQuestion 
+   METHOD updateQuestionTime( cFromId ) INLINE iif( hb_hHasKey( ::hOpenQuestion,cFromId ), ;
+                                                  (::hOpenQuestion[cFromId]['dt'] := hb_DateTime(), .t.) , .f. )
 
    METHOD setCommand( cCommand, bAction, ... ) 
    METHOD getCommands()               INLINE ::hCommands   
 //   METHOD SetUpdateNum( cUpdate ) 
    METHOD Commands()                  
    METHOD Reply()
+   METHOD ResolveCommandFromText( cMessage, oFrom, oUpdate, oMsg )
+   METHOD RunResolvedCommand( cCommand, oFrom, oUpdate, oMsg )
 
    METHOD getMe()
    METHOD getUpdates()
@@ -166,7 +178,7 @@ CLASS tlgrmBot
                                                   nil )
    
    METHOD sendChatAction( uChatId, cAction )
-   METHOD sendMessage( uChatId, cText,  oMsg, hOthers )
+   METHOD sendMessage( uChatId, cText,  oMsg, hOptionals )
 
    METHOD editMessageText( cText, hOptionals ) 
    METHOD editMessageCaption( cCaption, hOptionals ) 
@@ -176,6 +188,8 @@ CLASS tlgrmBot
 
    METHOD sendAnimation( uChatId, cAnimationPath, oMsg, hOptionals )
    METHOD sendVideo( uChatId, cCaption, cImagePath, oMsg, hOptionals )
+   METHOD sendVideoNote( uChatId, cImagePath, oMsg, hOptionals )
+   METHOD sendDocument( uChatId, cCaption, cDocumentPath, oMsg, hOptionals )
    METHOD sendPhoto( uChatId, cCaption, cImagePath, oMsg, hOptionals )
    METHOD SendPoll( uChatId, cQuestion, aOptions, hOptionals, hOthers )
 
@@ -188,8 +202,9 @@ CLASS tlgrmBot
    METHOD inlineChoice( uChatId, cText, aOptions, oMsg, ... ) 
    METHOD KeyboardChoice( uChatId, cText, aChoices, lResizeKeyboard, lOneTime )   
 
-   METHOD addQuestion( uChatID, cIdQuestion )  INLINE hb_hSet( ::hOpenQuestion, uChatID, cIdQuestion )
+   METHOD addQuestion( uChatID, cIdQuestion )  INLINE hb_hSet( ::hOpenQuestion, uChatID, {'dt'=>hb_dateTime(),'id'=>cIdQuestion} )
 
+   METHOD setQuestion( uChatId, cIdQuestion, hTokens )
    METHOD sendQuestion( uChatId, cIdQuestion, cText, oMsg, ... )
    METHOD sendQuestion_cancel( uChatId, cIdQuestion, cText, oMsg, aOptions )
    METHOD sendConfirmation( uChatID, cText, oMsg, ... )
@@ -325,11 +340,11 @@ RETURN .t.
 /*
  *
  */
-METHOD sendMessage( uChatId, cText,  oMsg, hOthers ) CLASS TLGRMBOT
+METHOD sendMessage( uChatId, cText,  oMsg, hOptionals ) CLASS TLGRMBOT
 
-   local hTgm, hParams
+   local hTgm, hParams, cDesc
 
-   hb_default( hOthers, Hash() )
+   hb_default( hOptionals, Hash() )
 
    if VALTYPE(uChatId) = "C" ; uChatId := ALLTRIM(uChatId) ; endif
    if empty( cText ) ; return "" ; endif
@@ -351,13 +366,40 @@ METHOD sendMessage( uChatId, cText,  oMsg, hOthers ) CLASS TLGRMBOT
 
    hParams["parse_mode"] := "HTML" //"Markdown"
 
-   if !Empty( hOthers )
-      hParams["reply_markup"] := hOthers
+//   if !Empty( hOthers )
+//      hParams["reply_markup"] := hOthers
+//   endif
+   if hb_isHash( hOptionals ) .and. !Empty( hOptionals )
+      if hb_hHasKey( hOptionals, "inline_keyboard" )
+         hParams["reply_markup"] := hOptionals 
+      else
+         HEVAL( hOptionals, {|key,value |  hb_hSet( hParams, key, value ) } )
+      endif
+//tracelog  hb_valtoexp(hOptionals)
    endif
 
    hTgm := ::Execute( "sendMessage", hParams )
 
    if !hb_isHash( hTgm ) ; return .f. ; endif
+
+   //-- Si el reply_to_message_id es inaccesible (mensaje viejo, callback
+   //   rejugado tras reinicio, etc.), Telegram responde 400. Reintentar una
+   //   vez sin el reply para no perder la respuesta en silencio.
+   if !hTgm["ok"] .AND. hb_hHasKey( hParams, "reply_to_message_id" )
+      cDesc := UPPER( hb_valToStr( hTgm["description"] ) )
+      if "REPLY" $ cDesc .OR. "NOT FOUND" $ cDesc .OR. "TOO OLD" $ cDesc
+         tracelog "sendMessage 400 por reply_to; reintentando sin reply_to..."
+         hb_hDel( hParams, "reply_to_message_id" )
+         hTgm := ::Execute( "sendMessage", hParams )
+         if hb_isHash( hTgm ) .AND. hTgm["ok"] ; return .t. ; endif
+         tracelog "sendMessage falló de nuevo incluso sin reply_to"
+         return .f.
+      endif
+   endif
+
+   if !hTgm["ok"]
+      tracelog "sendMessage falló: " + hb_valToStr( hTgm["description"] )
+   endif
 
    RETURN .t.
 
@@ -522,7 +564,7 @@ METHOD sendAnimation( uChatId, cAnimationPath, oMsg, hOptionals ) CLASS TLGRMBOT
 
    if hb_isHash( hOptionals ) .and. !Empty( hOptionals )
       HEVAL( hOptionals, {|key,value |  hb_hSet( hParams, key, value ) } )
-tracelog  hb_valtoexp(hOptionals)
+//tracelog  hb_valtoexp(hOptionals)
    endif
 
    hTgm := ::Execute( "sendAnimation", hParams )
@@ -579,13 +621,12 @@ RETURN .t.
 /*
  *
  */
-METHOD sendPhoto( uChatId, cCaption, cImagePath, oMsg, hOptionals ) CLASS TLGRMBOT
+METHOD sendVideoNote( uChatId, cImagePath, oMsg, hOptionals ) CLASS TLGRMBOT
    local hTgm, hParams//, uItem, hResult
 
    if VALTYPE(uChatId) = "C" ; uChatId := ALLTRIM(uChatId) ; endif
-   if empty( cCaption ) ; return "" ; endif
 
-   ::sendChatAction( uChatId, "upload_photo" )
+   ::sendChatAction( uChatId, "upload_video" )
 
    hParams := Hash()
    
@@ -595,16 +636,150 @@ METHOD sendPhoto( uChatId, cCaption, cImagePath, oMsg, hOptionals ) CLASS TLGRMB
 
    hParams["chat_id"] := uChatId
 
-   hParams["caption"] := cCaption
-   hParams["caption"] := iif( !hb_StrIsUTF8(cCaption), hb_strToUtf8(cCaption), cCaption )
-   //hParams["caption"] := iif( !hb_StrIsUTF8(cCaption), utf_8(cCaption), cCaption )
+   hParams["video_note"]   := cImagePath
+
+   if hb_isHash( hOptionals ) .and. !Empty( hOptionals )
+      HEVAL( hOptionals, {|key,value |  hb_hSet( hParams, key, value ) } )
+tracelog  hb_valtoexp(hOptionals)
+   endif
+
+   hTgm := ::Execute( "sendVideoNote", hParams )
+
+tracelog hb_valtoexp(hTgm)
+   
+   if !hb_ISHash( hTgm )
+      RETURN .F.
+   endif
+
+RETURN .t.
+
+
+/*
+ *
+ */
+METHOD sendDocument( uChatId, cCaption, cDocumentPath, oMsg, hOptionals ) CLASS TLGRMBOT
+   local hTgm, hParams//, uItem, hResult
+   hb_default( cCaption, "" )
+
+   if VALTYPE(uChatId) = "C" ; uChatId := ALLTRIM(uChatId) ; endif
+
+   ::sendChatAction( uChatId, "upload_document" )
+
+   hParams := Hash()
+   
+   if hb_IsObject( oMsg ) .AND. !Empty( oMsg:id )
+      hParams["reply_to_message_id"] := oMsg:id
+   endif
+
+   hParams["chat_id"] := uChatId
+
+   if !Empty( cCaption )
+      hParams["caption"] := cCaption
+      hParams["caption"] := iif( !hb_StrIsUTF8(cCaption), hb_strToUtf8(cCaption), cCaption )
+      //hParams["caption"] := iif( !hb_StrIsUTF8(cCaption), utf_8(cCaption), cCaption )
+   endif
+
+   hParams["parse_mode"] := "HTML" //"Markdown"
+   hParams["document"]   := cDocumentPath
+
+   if hb_isHash( hOptionals ) .and. !Empty( hOptionals )
+      HEVAL( hOptionals, {|key,value |  hb_hSet( hParams, key, value ) } )
+//tracelog  hb_valtoexp(hOptionals)
+   endif
+
+   hTgm := ::Execute( "sendDocument", hParams )
+   
+   if !hb_ISHash( hTgm )
+      RETURN .F.
+   endif
+
+RETURN .t.
+
+
+/*
+ *
+ */
+METHOD sendPhoto( uChatId, cCaption, cImagePath, oMsg, hOptionals ) CLASS TLGRMBOT
+   local hTgm, hParams//, uItem, hResult
+   local boundary, cFormBody, cContentType
+
+   if VALTYPE(uChatId) = "C" ; uChatId := ALLTRIM(uChatId) ; endif
+   //if empty( cCaption ) ; return "" ; endif
+   hb_default( cCaption, "" )
+
+   ::sendChatAction( uChatId, "upload_photo" )
+
+   hParams := Hash()
+   
+   if FILE( cImagePath )
+      boundary:='------' + hb_StrToHex ( hb_TtoC( hb_DateTime(), 'YYYYMMDDhhmmssfff' ) ) 
+
+      cFormBody:='--' + boundary + hb_eol()
+
+      cFormBody+='Content-Disposition: form-data; name="chat_id"' + hb_eol() + hb_eol()
+      cFormBody+= uChatId + hb_eol()
+
+      cFormBody:='--' + boundary + hb_eol()
+
+      cFormBody+='Content-Disposition: form-data; name="caption"' + hb_eol() + hb_eol()
+
+      if !Empty( cCaption )
+         if !hb_StrIsUTF8(cCaption)
+            cFormBody+= hb_strToUtf8(cCaption)
+         else
+            cFormBody+= cCaption + hb_eol()
+         endif
+      endif
+
+      cFormBody+='--' + boundary + hb_eol()
+
+      cFormBody+='Content-Disposition: form-data; name="photo"; filename="' + hb_FNameNameExt ( cImagePath ) + '"' + hb_eol()
+
+      SWITCH Upper(hb_FNameExt ( cImagePath ))
+         CASE "JPG"
+            cContentType:='image/jpeg'
+            EXIT
+         CASE "JPEG"
+            cContentType:='image/jpeg'
+            EXIT
+         CASE "BMP"
+            cContentType:='image/bmp'
+            EXIT
+         CASE "PNG"
+            cContentType:='image/png'
+            EXIT
+         OTHERWISE
+            cContentType:='image/jpeg'
+      END SWITCH
+
+      cFormBody += 'Content-Type: ' + cContentType + hb_eol() + hb_eol()
+      cFormBody += FILESTR( cImagePath ) + hb_eol()
+      cFormBody+='--' + boundary + '--' + hb_eol()
+
+      hParams["file"] := .t.
+      hParams["body"] := cFormBody
+      hParams["boundary"] := boundary
+
+   endif
+
+   if hb_IsObject( oMsg ) .AND. !Empty( oMsg:id )
+      hParams["reply_to_message_id"] := oMsg:id
+   endif
+
+   hParams["chat_id"] := uChatId
+
+   if !Empty( cCaption )
+      hParams["caption"] := cCaption
+      hParams["caption"] := iif( !hb_StrIsUTF8(cCaption), hb_strToUtf8(cCaption), cCaption )
+      //hParams["caption"] := iif( !hb_StrIsUTF8(cCaption), utf_8(cCaption), cCaption )
+   endif
 
    hParams["parse_mode"] := "HTML" //"Markdown"
    hParams["photo"]   := cImagePath
 
    if hb_isHash( hOptionals ) .and. !Empty( hOptionals )
       HEVAL( hOptionals, {|key,value |  hb_hSet( hParams, key, value ) } )
-tracelog  hb_valtoexp(hOptionals)
+//tracelog  hb_valtoexp(hOptionals)
    endif
 
    hTgm := ::Execute( "sendPhoto", hParams )
@@ -785,8 +960,18 @@ METHOD keyboardChoice( uChatId, cText, aChoices, lResizeKeyboard, lOneTime )
 /*
  *
  */
+METHOD setQuestion( uChatId, cIdQuestion, hTokens ) CLASS TLGRMBOT
+   hb_hSet( ::hOpenQuestion, uChatID, {'dt'=>hb_dateTime(), ;
+                                       'id'=>cIdQuestion,  ;
+                                       'tokens' => hTokens } )
+RETURN .T. 
+
+
+/*
+ *
+ */
 METHOD sendQuestion( uChatId, cIdQuestion, cText, oMsg, ... ) CLASS TLGRMBOT
-   hb_hSet( ::hOpenQuestion, uChatID, cIdQuestion )
+   hb_hSet( ::hOpenQuestion, uChatID, {'dt'=>hb_dateTime(), 'id'=>cIdQuestion } )
    //if !hb_StrIsUTF8( cText ) ; cText := hb_StrToUTF8(cText) ; endif
 //tracelog cText
 RETURN ::SendMessage( uChatId, cText, oMsg, ... )
@@ -838,15 +1023,15 @@ METHOD sendConfirmation( uChatID, cText, oMsg, ... )
 
    if !hb_hHasKey( ::hOpenQuestion, uChatId ) 
       tracelog "There is nothing to ask for confirmation."
-      hb_hSet( ::hOpenQuestion, uChatId, "yesno" )
+      hb_hSet( ::hOpenQuestion, uChatId, {'dt'=>hb_DateTime(),'id'=>"yesno"} )
    endif
 
    if ::cLang="es"
-      aOptions := {{"text"=>"Si","callback_data"=>"/confirme "+::hOpenQuestion[uChatId]+":SI"},;
-                   {"text"=>"No","callback_data"=>"/confirme "+::hOpenQuestion[uChatId]+":NO"}}
+      aOptions := {{"text"=>"Si","callback_data"=>"/confirme "+::hOpenQuestion[uChatId]['id']+":SI"},;
+                   {"text"=>"No","callback_data"=>"/confirme "+::hOpenQuestion[uChatId]['id']+":NO"}}
    else
-      aOptions := {{"text"=>"Yes","callback_data"=>"/confirme "+::hOpenQuestion[uChatId]+":YES"},;
-                   {"text"=>"No" ,"callback_data"=>"/confirme "+::hOpenQuestion[uChatId]+":NO" }}
+      aOptions := {{"text"=>"Yes","callback_data"=>"/confirme "+::hOpenQuestion[uChatId]['id']+":YES"},;
+                   {"text"=>"No" ,"callback_data"=>"/confirme "+::hOpenQuestion[uChatId]['id']+":NO" }}
    endif
 //tracelog hb_valtoexp(aOptions)
 //   ::sendQuestion( uChatID, "yesno", cText, oMsg, ,... )
@@ -968,6 +1153,7 @@ METHOD Execute( cMethod, hParams, cError ) CLASS TLGRMBOT
    local hTgm, oErr
    local nResp := 999 , nCont := 0
    local cResp, nPos, cFind
+   local lFile := .f.
 
    if ::lRunning 
       tracelog "Ya hay un proceso ejecutándose..."
@@ -977,6 +1163,10 @@ METHOD Execute( cMethod, hParams, cError ) CLASS TLGRMBOT
 //tracelog "iniciando..."
 
    ::lRunning := .t.
+
+   if hb_hHasKey(hParams,"lFile") .and. hParams["lFile"]=.t.
+      lFile := .t.
+   endif
 
    While nResp != 0 .and. nCont < 5
 
@@ -1001,10 +1191,19 @@ METHOD Execute( cMethod, hParams, cError ) CLASS TLGRMBOT
       curl_easy_setopt( ::pCurl, HB_CURLOPT_CONNECTTIMEOUT, 10 )
 
       curl_easy_setopt( ::pCurl, HB_CURLOPT_VERBOSE, .f. )
-      curl_easy_setopt( ::pCurl, HB_CURLOPT_HTTPHEADER, {"Content-Type: application/json","charset=utf-8"} )
+      
+      if lFile
+         curl_easy_setopt( ::pCurl, HB_CURLOPT_HTTPHEADER, {  "Content-Length: " + Str(Len(hParams["body"])) , ;
+                                                              "Content-Type: " +;
+                                                              "multipart/form-data; boundary=" + hParams["boundary"] } ) 
 
+         curl_easy_setopt( ::pCurl, HB_CURLOPT_POSTFIELDSIZE, LEN(hParams["body"]) )
+         curl_easy_setopt( ::pCurl, HB_CURLOPT_POSTFIELDS, hParams["body"] )
+      else
+         curl_easy_setopt( ::pCurl, HB_CURLOPT_HTTPHEADER, {"Content-Type: application/json","charset=utf-8"} )
+         curl_easy_setopt( ::pCurl, HB_CURLOPT_POSTFIELDS, hb_jsonEncode( hParams ) )
+      endif
 
-      curl_easy_setopt( ::pCurl, HB_CURLOPT_POSTFIELDS, hb_jsonEncode( hParams ) )
       curl_easy_setopt( ::pCurl, HB_CURLOPT_DL_BUFF_SETUP )
 
 
@@ -1012,7 +1211,7 @@ METHOD Execute( cMethod, hParams, cError ) CLASS TLGRMBOT
          nResp := curl_easy_perform( ::pCurl ) 
       RECOVER USING oErr
          tracelog oErr:description
-         hb_idlesleep(3)
+         hb_IdleSleep(3)
          loop
       END SEQUENCE
 
@@ -1094,8 +1293,10 @@ RETURN cResp
 
 
 /** Registra un comando
+ *  setCommand( cCommand, bAction, aAliases ) — aAliases: frases clave (array
+ *  de strings) para resolver texto libre con ResolveCommandFromText().
  */
-METHOD SetCommand( cCommand, bAction, ... ) CLASS TLGRMBOT
+METHOD SetCommand( cCommand, bAction, aAliases, ... ) CLASS TLGRMBOT
    if !hb_isBlock( bAction )
       tracelog "The code block has not been indicated"
       return .f.
@@ -1103,9 +1304,87 @@ METHOD SetCommand( cCommand, bAction, ... ) CLASS TLGRMBOT
 
 tracelog "Incorporating command  ", cCommand 
    hb_hSet( ::hCommands, cCommand, bAction, ... )
+   if hb_isArray( aAliases ) .AND. !Empty( aAliases )
+      hb_hSet( ::hAliases, cCommand, aAliases )
+   endif
 tracelog hb_valtoexp(::hCommands)
 RETURN .t.
 
+
+
+/** Resuelve un texto libre a un comando registrado.
+ *  Coincide primero por nombre exacto (sin "/") y luego por las frases clave
+ *  registradas en ::hAliases para cada comando. Retorna .T. si se ejecutó.
+ */
+METHOD ResolveCommandFromText( cMessage, oFrom, oUpdate, oMsg ) CLASS TLGRMBOT
+   local cCommand, cMsg, aFrases, i, oCommand
+
+   if !hb_IsString( cMessage ) .or. Empty( cMessage )
+      return .f.
+   endif
+
+   // 1. Coincidencia exacta con el nombre del comando (sin "/")
+   cCommand := "/" + UPPER( ALLTRIM( cMessage ) )
+   if hb_hHasKey( ::hCommands, cCommand )
+      return ::RunResolvedCommand( cCommand, oFrom, oUpdate, oMsg )
+   endif
+
+   // 2. Frases clave registradas para cada comando
+   cMsg := LOWER( ALLTRIM( cMessage ) )
+   cMsg := StrTran( cMsg, "¿", "" )
+   cMsg := StrTran( cMsg, "?", "" )
+   cMsg := StrTran( cMsg, "¡", "" )
+   cMsg := StrTran( cMsg, "!", "" )
+   cMsg := StrTran( cMsg, ".", "" )
+   cMsg := StrTran( cMsg, ",", "" )
+   cMsg := StrTran( cMsg, "  ", " " )
+   cMsg := ALLTRIM( cMsg )
+
+   if !Empty( ::hAliases )
+      for each oCommand IN ::hAliases
+         cCommand := UPPER( oCommand:Key )
+         if !hb_hHasKey( ::hCommands, cCommand )
+            loop
+         endif
+         aFrases := oCommand:Value
+         if !hb_isArray( aFrases )
+            loop
+         endif
+         for i := 1 TO LEN( aFrases )
+            if !Empty( aFrases[ i ] ) .AND. LOWER( aFrases[ i ] ) $ cMsg
+               return ::RunResolvedCommand( cCommand, oFrom, oUpdate, oMsg )
+            endif
+         next
+      next
+   endif
+
+return .f.
+
+
+/** Ejecuta un comando ya resuelto (bloque registrado) con el mismo patrón
+ *  que la ruta de comandos. Retorna .T. si se ejecutó.
+ */
+METHOD RunResolvedCommand( cCommand, oFrom, oUpdate, oMsg ) CLASS TLGRMBOT
+   local oErr
+
+   cCommand := UPPER( cCommand )
+
+   if !hb_isObject( oFrom ) .or. !hb_hHasKey( ::hCommands, cCommand ) ;
+      .or. !hb_isBlock( ::hCommands[ cCommand ] )
+      return .f.
+   endif
+
+   tracelog( "ResolveCommandFromText: -> " + cCommand )
+
+   BEGIN SEQUENCE WITH {|oErr| Break(oErr) }
+      ::SendMessage( oFrom:id, ;
+                     EVAL( ::hCommands[ cCommand ], oFrom, oUpdate, oMsg, self ), ;
+                     oMsg )
+   RECOVER USING oErr
+      tracelog( "ResolveCommandFromText: error en comando " + cCommand + ": " + oErr:description )
+      ::SendMessage( oFrom:id, "Error ejecutando el comando. Intenta de nuevo." )
+   END SEQUENCE
+   return .t.
 
 
 /** Revisa los datos de la entrada e identifica si se solicita la ejecución de 
@@ -1115,9 +1394,9 @@ METHOD Reply() CLASS TLGRMBOT
    local oUpdate := ::oUpdates:Current()
    local aTokens := oUpdate:tokens
    //local lCallBack := .f.
-   local oFrom, oMsg, cCommand, oErr, cText
+   local oFrom, oMsg, cCommand//, oErr, cText
 
-   //tracelog "tokens", hb_valtoexp( aTokens ) //oUpdate:tokens )
+//tracelog "tokens", hb_valtoexp( aTokens ) //oUpdate:tokens )
 
    if Empty( aTokens )
       if !( oUpdate:isDef("message") .and. oUpdate:message:isdef("voice") ;
@@ -1140,16 +1419,19 @@ METHOD Reply() CLASS TLGRMBOT
       Return .f.
    EndCase
 
-   cCommand := STRTRAN( aTokens[1], ::cName, "" )
+//tracelog hb_valtoexp( ::hCommands )
+   cCommand := UPPER( STRTRAN( aTokens[1], ::cName, "" ) )
    if hb_hHasKey( ::hCommands, cCommand )
+tracelog "COMMANDO: ", cCommand
+tracelog hb_valtoexp( ::hCommands[ cCommand ] )
       Do Case
       Case hb_isBlock( ::hCommands[ cCommand ] )      
 
          //-- This must be improved (RIGC Sep/2020)
-         BEGIN SEQUENCE WITH {| oErr | Break( oErr ) }
+//         BEGIN SEQUENCE WITH {| oErr | Break( oErr ) }
 
             EVAL( ::hCommands[cCommand], oFrom, oUpdate, oMsg, self )
-
+/*
          RECOVER USING oErr
             cText := "<b>SubSystem: </b>"  +oErr:subsystem + hb_eol()
             cText += "<b>SubCode: </b>"    +ALLTRIM(STR(oErr:subcode)) + hb_eol()
@@ -1161,16 +1443,21 @@ METHOD Reply() CLASS TLGRMBOT
             tracelog cText
             hb_memoWrit( "exit.log", cText )
          END SEQUENCE
-
+*/
       Case hb_isString( ::hCommands[ cCommand ] )
          ::SendMessage( oMsg:chat:id, ::hCommands[ cCommand ], oMsg )
 
       EndCase
    else
+      tracelog hb_valtoexp( ::hCommands )
       tracelog "Command ["+cCommand+"] not found."
+      tracelog hb_valtoexp( oFrom )
+      tracelog hb_valtoexp( oUpdate )
+      tracelog hb_valtoexp( oMsg )
       RETURN .F.
    endif
 
+tracelog "FINALIZANDO REPLY"
 RETURN .T.
 
 
@@ -1280,10 +1567,17 @@ METHOD Refresh() CLASS TLGRM_UPDATES
       RETURN .t.
    endif
 
+tracelog hb_valtoexp( ::hTgm )
+tracelog "hTgm Type = ", ValType(::hTgm)
+tracelog "nPos =", ::nPos 
+if !hb_isHash( ::hTgm )
+   tracelog "No es un Hash!!!!!!!!!!!!"
+endif
+   if ::nPos=0 .and. !Empty( aResult ) ; ::nPos := 1 ; endif
    ::nUpdate := ::hTgm["result"][::nPos]["update_id"]
    ::nLen    += LEN( ::hTgm["result"] )
-tracelog ALLTRIM(STR(::nLen)), "Updates to be processed... "
 
+tracelog ALLTRIM(STR(::nLen)), "Updates to be processed... "
    ::Current()
 
 RETURN .T.
