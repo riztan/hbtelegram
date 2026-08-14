@@ -1164,7 +1164,7 @@ METHOD Execute( cMethod, hParams, cError ) CLASS TLGRMBOT
 
    ::lRunning := .t.
 
-   if hb_hHasKey(hParams,"lFile") .and. hParams["lFile"]=.t.
+   if hb_isHash( hParams ) .and. hb_hHasKey(hParams,"lFile") .and. hParams["lFile"]=.t.
       lFile := .t.
    endif
 
