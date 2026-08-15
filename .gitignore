@@ -3,6 +3,13 @@
 *.o
 .hbmk/
 test/bot
+test/demo
+
+# Offset de getUpdates (estado de ejecución)
+test/tlgrmbot.update
+
+# Media descargada en tiempo de ejecución
+test/media/
 
 # Editor
 *.swp

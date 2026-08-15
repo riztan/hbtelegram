@@ -15,19 +15,30 @@ cp libhbtelegram.a /usr/local/lib/harbour/
 
 ## Probar el bot de ejemplo
 
+Hay dos ejemplos en `test/`:
+
+- **`bot.prg`** — el ejemplo mínimo: responde `/start` y `/xbase`.
+- **`demo.prg`** — el demo completo y bilingüe (EN/ES). Muestra casi todas las
+  capacidades de la librería: menús inline, teclado de respuesta, preguntas
+  abiertas, confirmaciones, polls, fotos/documentos/audio, edición/borrado de
+  mensajes, formato HTML y resolución de texto libre. Corre como poller
+  persistente (no termina hasta que lo detengas).
+
 1. Registra tu bot en Telegram vía [@BotFather](https://t.me/botfather).
 2. Copia `test/bot_token.ch.example` a `test/bot_token.ch` y coloca tu token y nombre.
    > El archivo real está en `.gitignore`; nunca subas el token a un repositorio.
-3. Compila y ejecuta el ejemplo:
+3. Compila y ejecuta el ejemplo que prefieras:
 
 ```sh
 cd test
-hbmk2 bot.prg
-./bot
+hbmk2 demo.prg        # o: hbmk2 bot.prg
+./demo
 ```
 
 4. En Telegram busca tu bot, abre un chat y selecciona "start". Verás los
    movimientos tanto localmente como en el bot.
+5. Los archivos que el demo descarga (fotos, audio) se guardan en `test/media/`
+   (gitignored) para no volver a descargarlos en cada ejecución.
 
 ## Uso básico
 
