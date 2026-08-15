@@ -300,7 +300,7 @@ METHOD getMe() CLASS TLGRMBOT
       return NIL
    endif
    
-   oGetMe:id         := hTgm["result"]["id"]
+   oGetMe:id         := ALLTRIM( STR( hTgm["result"]["id"] ) )
    oGetMe:first_name := hTgm["result"]["first_name"]
    oGetMe:username   := hTgm["result"]["username"]
 
@@ -418,6 +418,10 @@ METHOD editMessageText( cText, hOptionals )  CLASS TLGRMBOT
    CheckParam( hOptionals, @hEdit, "parse_mode" )
    CheckParam( hOptionals, @hEdit, "disable_web_page_preview" )
    CheckParam( hOptionals, @hEdit, "reply_markup" )
+
+   if !hb_hHasKey( hEdit, "parse_mode" )
+      hEdit[ "parse_mode" ] := "HTML"
+   endif
 
    //hEdit["text"] := cText
    hEdit["text"]    := iif( !hb_StrIsUTF8(cText), hb_strToUtf8(cText), cText )
@@ -659,6 +663,8 @@ RETURN .t.
  */
 METHOD sendDocument( uChatId, cCaption, cDocumentPath, oMsg, hOptionals ) CLASS TLGRMBOT
    local hTgm, hParams//, uItem, hResult
+   local hMp
+
    hb_default( cCaption, "" )
 
    if VALTYPE(uChatId) = "C" ; uChatId := ALLTRIM(uChatId) ; endif
@@ -666,7 +672,17 @@ METHOD sendDocument( uChatId, cCaption, cDocumentPath, oMsg, hOptionals ) CLASS 
    ::sendChatAction( uChatId, "upload_document" )
 
    hParams := Hash()
-   
+
+   if FILE( cDocumentPath )
+      hMp := BuildMultipartBody( uChatId, cCaption, "document", cDocumentPath, ;
+                                 "application/octet-stream", oMsg )
+      if !Empty( hMp )
+         hParams["file"]     := hMp[ "file" ]
+         hParams["body"]     := hMp[ "body" ]
+         hParams["boundary"] := hMp[ "boundary" ]
+      endif
+   endif
+
    if hb_IsObject( oMsg ) .AND. !Empty( oMsg:id )
       hParams["reply_to_message_id"] := oMsg:id
    endif
@@ -676,7 +692,6 @@ METHOD sendDocument( uChatId, cCaption, cDocumentPath, oMsg, hOptionals ) CLASS 
    if !Empty( cCaption )
       hParams["caption"] := cCaption
       hParams["caption"] := iif( !hb_StrIsUTF8(cCaption), hb_strToUtf8(cCaption), cCaption )
-      //hParams["caption"] := iif( !hb_StrIsUTF8(cCaption), utf_8(cCaption), cCaption )
    endif
 
    hParams["parse_mode"] := "HTML" //"Markdown"
@@ -701,7 +716,7 @@ RETURN .t.
  */
 METHOD sendPhoto( uChatId, cCaption, cImagePath, oMsg, hOptionals ) CLASS TLGRMBOT
    local hTgm, hParams//, uItem, hResult
-   local boundary, cFormBody, cContentType
+   local hMp, cContentType
 
    if VALTYPE(uChatId) = "C" ; uChatId := ALLTRIM(uChatId) ; endif
    //if empty( cCaption ) ; return "" ; endif
@@ -710,56 +725,31 @@ METHOD sendPhoto( uChatId, cCaption, cImagePath, oMsg, hOptionals ) CLASS TLGRMB
    ::sendChatAction( uChatId, "upload_photo" )
 
    hParams := Hash()
-   
+
    if FILE( cImagePath )
-      boundary:='------' + hb_StrToHex ( hb_TtoC( hb_DateTime(), 'YYYYMMDDhhmmssfff' ) ) 
-
-      cFormBody:='--' + boundary + hb_eol()
-
-      cFormBody+='Content-Disposition: form-data; name="chat_id"' + hb_eol() + hb_eol()
-      cFormBody+= uChatId + hb_eol()
-
-      cFormBody:='--' + boundary + hb_eol()
-
-      cFormBody+='Content-Disposition: form-data; name="caption"' + hb_eol() + hb_eol()
-
-      if !Empty( cCaption )
-         if !hb_StrIsUTF8(cCaption)
-            cFormBody+= hb_strToUtf8(cCaption)
-         else
-            cFormBody+= cCaption + hb_eol()
-         endif
-      endif
-
-      cFormBody+='--' + boundary + hb_eol()
-
-      cFormBody+='Content-Disposition: form-data; name="photo"; filename="' + hb_FNameNameExt ( cImagePath ) + '"' + hb_eol()
-
-      SWITCH Upper(hb_FNameExt ( cImagePath ))
+      SWITCH Upper( hb_FNameExt( cImagePath ) )
          CASE "JPG"
-            cContentType:='image/jpeg'
+            cContentType := 'image/jpeg'
             EXIT
          CASE "JPEG"
-            cContentType:='image/jpeg'
+            cContentType := 'image/jpeg'
             EXIT
          CASE "BMP"
-            cContentType:='image/bmp'
+            cContentType := 'image/bmp'
             EXIT
          CASE "PNG"
-            cContentType:='image/png'
+            cContentType := 'image/png'
             EXIT
          OTHERWISE
-            cContentType:='image/jpeg'
+            cContentType := 'image/jpeg'
       END SWITCH
 
-      cFormBody += 'Content-Type: ' + cContentType + hb_eol() + hb_eol()
-      cFormBody += FILESTR( cImagePath ) + hb_eol()
-      cFormBody+='--' + boundary + '--' + hb_eol()
-
-      hParams["file"] := .t.
-      hParams["body"] := cFormBody
-      hParams["boundary"] := boundary
-
+      hMp := BuildMultipartBody( uChatId, cCaption, "photo", cImagePath, cContentType, oMsg )
+      if !Empty( hMp )
+         hParams["file"]     := hMp[ "file" ]
+         hParams["body"]     := hMp[ "body" ]
+         hParams["boundary"] := hMp[ "boundary" ]
+      endif
    endif
 
    if hb_IsObject( oMsg ) .AND. !Empty( oMsg:id )
@@ -839,6 +829,7 @@ METHOD SendPoll( uChatId, cQuestion, aOptions, hOptionals, hOthers )  CLASS TLGR
  */
 METHOD sendVoice( uChatId, cCaption, cVoice, hOptionals, hOthers )  CLASS TLGRMBOT
    local hTgm, hVoice := hb_Hash()
+   local hMp
 
    if Empty(cVoice) .or. hb_isNIL(cVoice) 
       tracelog "No reference to the content of the voice message has been indicated."
@@ -846,6 +837,15 @@ METHOD sendVoice( uChatId, cCaption, cVoice, hOptionals, hOthers )  CLASS TLGRMB
    endif
 
    ::sendChatAction( uChatId, "record_audio" )
+
+   if FILE( cVoice )
+      hMp := BuildMultipartBody( uChatId, cCaption, "voice", cVoice, "audio/ogg", NIL )
+      if !Empty( hMp )
+         hVoice["file"]     := hMp[ "file" ]
+         hVoice["body"]     := hMp[ "body" ]
+         hVoice["boundary"] := hMp[ "boundary" ]
+      endif
+   endif
 
    hVoice["chat_id" ] := uChatId
    hVoice["caption"]  := iif( !hb_strIsUTF8(cCaption), hb_strToUtf8(cCaption), cCaption )
@@ -941,10 +941,14 @@ RETURN hresult
  */
 METHOD keyboardChoice( uChatId, cText, aChoices, lResizeKeyboard, lOneTime )
    LOCAL hParams := {=>}
-   LOCAL hKeyboard := hb_jsonDecode( hb_jsonEncode( { aChoices } ) )
-   
+   LOCAL hKeyboard
+
    hb_default( @lResizeKeyboard, .T. )
    hb_default( @lOneTime, .T. )
+
+   // aChoices ya es el array de filas de botones: NO envolver en { aChoices }
+   // (eso anidaba una capa extra y Telegram respondia 400 can't parse JSON).
+   hKeyboard := hb_jsonDecode( hb_jsonEncode( aChoices ) )
    
    hParams[ "chat_id" ] := __CHATID( uChatId )
    hParams[ "text" ] := cText 
@@ -1164,7 +1168,9 @@ METHOD Execute( cMethod, hParams, cError ) CLASS TLGRMBOT
 
    ::lRunning := .t.
 
-   if hb_isHash( hParams ) .and. hb_hHasKey(hParams,"lFile") .and. hParams["lFile"]=.t.
+   if hb_isHash( hParams ) .AND. ;
+      ( ( hb_hHasKey( hParams, "lFile" ) .AND. hParams[ "lFile" ] = .t. ) .OR. ;
+        ( hb_hHasKey( hParams, "file"  ) .AND. hParams[ "file"  ] = .t. ) )
       lFile := .t.
    endif
 
@@ -1302,6 +1308,10 @@ METHOD SetCommand( cCommand, bAction, aAliases, ... ) CLASS TLGRMBOT
       return .f.
    endif
 
+   // Normalize to UPPERCASE: Reply() resolves commands with UPPER(), so keys
+   // must be stored in uppercase to be found (same as the original TPuy bot).
+   cCommand := UPPER( cCommand )
+
 tracelog "Incorporating command  ", cCommand 
    hb_hSet( ::hCommands, cCommand, bAction, ... )
    if hb_isArray( aAliases ) .AND. !Empty( aAliases )
@@ -1341,21 +1351,12 @@ METHOD ResolveCommandFromText( cMessage, oFrom, oUpdate, oMsg ) CLASS TLGRMBOT
    cMsg := ALLTRIM( cMsg )
 
    if !Empty( ::hAliases )
-      for each oCommand IN ::hAliases
-         cCommand := UPPER( oCommand:Key )
-         if !hb_hHasKey( ::hCommands, cCommand )
-            loop
-         endif
-         aFrases := oCommand:Value
-         if !hb_isArray( aFrases )
-            loop
-         endif
-         for i := 1 TO LEN( aFrases )
-            if !Empty( aFrases[ i ] ) .AND. LOWER( aFrases[ i ] ) $ cMsg
-               return ::RunResolvedCommand( cCommand, oFrom, oUpdate, oMsg )
-            endif
-         next
-      next
+      cCommand := NIL
+      hb_hScan( ::hAliases, ;
+         {|oKey, oValue| MatchAlias( oKey, oValue, cMsg, ::hCommands, @cCommand ) } )
+      if !Empty( cCommand ) .AND. hb_hHasKey( ::hCommands, cCommand )
+         return ::RunResolvedCommand( cCommand, oFrom, oUpdate, oMsg )
+      endif
    endif
 
 return .f.
@@ -1866,6 +1867,86 @@ METHOD Resume() CLASS TLGRM_UPDATE
    EndCase
 
 RETURN cResume
+
+
+/** Helper de ResolveCommandFromText: busca la primera frase alias que
+ *  coincida dentro de cMsg. Retorna .F. para que hb_hScan() detenga la
+ *  iteración cuando ya encontró una coincidencia.
+ */
+FUNCTION MatchAlias( cKey, aFrases, cMsg, hCommands, cFound )
+   local i
+
+   if !hb_hHasKey( hCommands, cKey ) .OR. !hb_isArray( aFrases )
+      return .T.
+   endif
+
+   for i := 1 TO LEN( aFrases )
+      if !Empty( aFrases[ i ] ) .AND. LOWER( aFrases[ i ] ) $ cMsg
+         cFound := UPPER( cKey )
+         return .F.
+      endif
+   next
+
+return .T.
+
+
+/** Construye el body multipart/form-data para subir un archivo local a
+ *  Telegram (sendPhoto/sendDocument/sendVoice). Retorna un hash con
+ *  file=.t., body y boundary, o un hash vacío si el archivo no existe.
+ */
+STATIC FUNCTION BuildMultipartBody( uChatId, cCaption, cFieldName, cFilePath, cContentType, oMsg )
+   local hMp := hb_Hash()
+   local boundary, cFormBody, cCRLF
+
+   if !FILE( cFilePath )
+      return hMp
+   endif
+
+   cCRLF := CHR(13) + CHR(10)
+   boundary := '------' + hb_StrToHex( hb_TtoC( hb_DateTime(), 'YYYYMMDDhhmmssfff' ) )
+
+   cFormBody := '--' + boundary + cCRLF
+
+   cFormBody += 'Content-Disposition: form-data; name="chat_id"' + cCRLF + cCRLF
+   cFormBody += uChatId + cCRLF
+
+   cFormBody += '--' + boundary + cCRLF
+
+   cFormBody += 'Content-Disposition: form-data; name="caption"' + cCRLF + cCRLF
+
+   if !Empty( cCaption )
+      if !hb_StrIsUTF8( cCaption )
+         cFormBody += hb_strToUtf8( cCaption ) + cCRLF
+      else
+         cFormBody += cCaption + cCRLF
+      endif
+   endif
+
+   cFormBody += '--' + boundary + cCRLF
+
+   cFormBody += 'Content-Disposition: form-data; name="parse_mode"' + cCRLF + cCRLF
+   cFormBody += 'HTML' + cCRLF
+
+   cFormBody += '--' + boundary + cCRLF
+
+   cFormBody += 'Content-Disposition: form-data; name="' + cFieldName + '"; filename="' + ;
+                hb_FNameNameExt( cFilePath ) + '"' + cCRLF
+   cFormBody += 'Content-Type: ' + cContentType + cCRLF + cCRLF
+   cFormBody += FILESTR( cFilePath ) + cCRLF
+
+   if hb_IsObject( oMsg ) .AND. !Empty( oMsg:id )
+      cFormBody += '--' + boundary + cCRLF
+      cFormBody += 'Content-Disposition: form-data; name="reply_to_message_id"' + cCRLF + cCRLF
+      cFormBody += hb_ntos( oMsg:id ) + cCRLF
+   endif
+
+   cFormBody += '--' + boundary + '--' + cCRLF
+
+   hMp[ "file" ]    := .T.
+   hMp[ "body" ]    := cFormBody
+   hMp[ "boundary" ] := boundary
+
+return hMp
 
 
 //eof
